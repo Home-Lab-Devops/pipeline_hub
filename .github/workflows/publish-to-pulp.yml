@@ -1,0 +1,103 @@
+name: Publish artifacts to Pulp
+
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        description: "Nom de l'artefact GitHub Actions à publier"
+        required: true
+        type: string
+
+      destination_path:
+        description: "Répertoire de destination dans Pulp"
+        required: false
+        type: string
+        default: ""
+
+    secrets:
+      PULP_USERNAME:
+        required: true
+      PULP_PASSWORD:
+        required: true
+
+jobs:
+  publish:
+    name: Publish to Pulp
+    runs-on: [self-hosted, linux, x64]
+
+    steps:
+      - name: Check Pulp CLI
+        run: |
+          command -v pulp
+          pulp --version
+
+      - name: Configure Pulp CLI
+        env:
+          PULP_URL: ${{ vars.PULP_URL }}
+          PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
+          PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
+        run: |
+          mkdir -p ~/.config/pulp
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          config = Path.home() / ".config/pulp/cli.toml"
+
+          config.write_text(
+              "[cli]\n"
+              f"base_url = {json.dumps(os.environ['PULP_URL'])}\n"
+              "verify_ssl = false\n"
+              'format = "json"\n'
+              f"username = {json.dumps(os.environ['PULP_USERNAME'])}\n"
+              f"password = {json.dumps(os.environ['PULP_PASSWORD'])}\n"
+          )
+
+          config.chmod(0o600)
+          PY
+
+          pulp config validate
+
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/pulp-artifacts
+
+      - name: Upload files to Pulp
+        env:
+          PULP_REPOSITORY: ${{ vars.PULP_REPOSITORY }}
+          DESTINATION_PATH: ${{ inputs.destination_path }}
+          ARTIFACT_DIR: ${{ runner.temp }}/pulp-artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          count=0
+
+          while IFS= read -r -d '' file; do
+            relative_path="${file#"$ARTIFACT_DIR"/}"
+
+            if [[ -n "$DESTINATION_PATH" ]]; then
+              relative_path="${DESTINATION_PATH%/}/$relative_path"
+            fi
+
+            echo "Publication : $relative_path"
+
+            pulp file content upload \
+              --repository "$PULP_REPOSITORY" \
+              --file "$file" \
+              --relative-path "$relative_path"
+
+            count=$((count + 1))
+
+          done < <(find "$ARTIFACT_DIR" -type f -print0)
+
+          if [[ "$count" -eq 0 ]]; then
+            echo "Erreur : aucun fichier à publier."
+            exit 1
+          fi
+
+          echo "$count fichier(s) publié(s) dans Pulp."
