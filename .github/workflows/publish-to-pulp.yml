@@ -23,7 +23,7 @@ on:
 jobs:
   publish:
     name: Publish to Pulp
-    runs-on: [self-hosted, linux, x64]
+    runs-on: [self-hosted, homelabdevops]
 
     steps:
       - name: Debug runner environment
