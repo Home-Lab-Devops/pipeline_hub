@@ -35,6 +35,10 @@ jobs:
           /home/runner/.local/bin/pulp --version
           command -v pulp || true
 
+      - name: Configure PATH
+        run: |
+          echo "/home/runner/.local/bin" >> "$GITHUB_PATH"
+    
       - name: Configure Pulp CLI
         env:
           PULP_URL: ${{ vars.PULP_URL }}
