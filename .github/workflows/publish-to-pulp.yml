@@ -26,10 +26,14 @@ jobs:
     runs-on: [self-hosted, linux, x64]
 
     steps:
-      - name: Check Pulp CLI
+      - name: Debug runner environment
         run: |
-          command -v pulp
-          pulp --version
+          echo "USER=$USER"
+          echo "HOME=$HOME"
+          echo "PATH=$PATH"
+          ls -l /home/runner/.local/bin/pulp
+          /home/runner/.local/bin/pulp --version
+          command -v pulp || true
 
       - name: Configure Pulp CLI
         env:
