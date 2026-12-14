@@ -1,39 +1,58 @@
-name: Build and publish application
+name: Build and publish
 
 on:
   push:
     branches:
       - main
 
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
 jobs:
+
   build:
     name: Build application
+
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build
+      - name: Build application
         run: |
           mkdir -p dist
-          echo "Application build ${GITHUB_SHA}" > dist/build.txt
+
+          echo "Application build" > dist/build.txt
+          echo "Repository: $GITHUB_REPOSITORY" >> dist/build.txt
+          echo "Commit: $GITHUB_SHA" >> dist/build.txt
+          echo "Date: $(date -u)" >> dist/build.txt
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: application-build
           path: dist/
+          if-no-files-found: error
+          retention-days: 7
 
   publish:
     name: Publish to Pulp
+
     needs: build
 
     uses: ./.github/workflows/publish-to-pulp.yml
 
     with:
       artifact_name: application-build
+
       destination_path: applications/${{ github.event.repository.name }}
+
+      pulp_url: http://10.42.0.150:8080
+
+      pulp_repository: homelab-builds
 
     secrets:
       PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
