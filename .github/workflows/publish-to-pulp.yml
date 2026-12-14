@@ -14,15 +14,27 @@ on:
         type: string
         default: ""
 
+      pulp_url:
+        description: "URL du serveur Pulp"
+        required: true
+        type: string
+
+      pulp_repository:
+        description: "Nom du dépôt Pulp"
+        required: true
+        type: string
+
     secrets:
       PULP_USERNAME:
         required: true
+
       PULP_PASSWORD:
         required: true
 
 jobs:
   publish:
     name: Publish to Pulp
+
     runs-on:
       group: homelab
 
@@ -32,20 +44,25 @@ jobs:
           echo "USER=$USER"
           echo "HOME=$HOME"
           echo "PATH=$PATH"
-          ls -l /home/runner/.local/bin/pulp
-          /home/runner/.local/bin/pulp --version
-          command -v pulp || true
 
-      - name: Configure PATH
-        run: |
-          echo "/home/runner/.local/bin" >> "$GITHUB_PATH"
-    
+          ls -l /home/runner/.local/bin/pulp
+
+          /home/runner/.local/bin/pulp --version
+
       - name: Configure Pulp CLI
         env:
-          PULP_URL: ${{ vars.PULP_URL }}
+          PULP_URL: ${{ inputs.pulp_url }}
           PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
           PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
+        shell: bash
         run: |
+          set -euo pipefail
+
+          if [[ -z "$PULP_URL" || -z "$PULP_USERNAME" || -z "$PULP_PASSWORD" ]]; then
+            echo "Erreur : URL Pulp ou identifiants manquants."
+            exit 1
+          fi
+
           mkdir -p ~/.config/pulp
 
           python3 - <<'PY'
@@ -67,7 +84,9 @@ jobs:
           config.chmod(0o600)
           PY
 
-          pulp config validate
+          /home/runner/.local/bin/pulp config validate
+
+          echo "Configuration Pulp valide."
 
       - name: Download build artifact
         uses: actions/download-artifact@v4
@@ -77,16 +96,29 @@ jobs:
 
       - name: Upload files to Pulp
         env:
-          PULP_REPOSITORY: ${{ vars.PULP_REPOSITORY }}
+          PULP_REPOSITORY: ${{ inputs.pulp_repository }}
           DESTINATION_PATH: ${{ inputs.destination_path }}
           ARTIFACT_DIR: ${{ runner.temp }}/pulp-artifacts
         shell: bash
         run: |
           set -euo pipefail
 
+          PULP_CLI="/home/runner/.local/bin/pulp"
+
+          if [[ ! -d "$ARTIFACT_DIR" ]]; then
+            echo "Erreur : répertoire d'artefacts introuvable."
+            exit 1
+          fi
+
+          if [[ -z "$PULP_REPOSITORY" ]]; then
+            echo "Erreur : dépôt Pulp non renseigné."
+            exit 1
+          fi
+
           count=0
 
           while IFS= read -r -d '' file; do
+
             relative_path="${file#"$ARTIFACT_DIR"/}"
 
             if [[ -n "$DESTINATION_PATH" ]]; then
@@ -95,7 +127,7 @@ jobs:
 
             echo "Publication : $relative_path"
 
-            pulp file content upload \
+            "$PULP_CLI" file content upload \
               --repository "$PULP_REPOSITORY" \
               --file "$file" \
               --relative-path "$relative_path"
@@ -110,3 +142,8 @@ jobs:
           fi
 
           echo "$count fichier(s) publié(s) dans Pulp."
+
+      - name: Cleanup Pulp credentials
+        if: always()
+        run: |
+          rm -f ~/.config/pulp/cli.toml
