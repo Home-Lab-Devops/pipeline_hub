@@ -158,6 +158,7 @@ jobs:
 
           python3 - <<'PY'
           import email
+          from html.parser import HTMLParser
           import json
           import os
           import re
@@ -220,6 +221,47 @@ jobs:
                   raise ValueError(f"Package name metadata is missing in {path.name}.")
               normalized = re.sub(r"[-_.]+", "-", name).lower()
               return normalized
+
+          class SimpleHTMLParser(HTMLParser):
+              def __init__(self):
+                  super().__init__()
+                  self.filenames = []
+
+              def handle_starttag(self, tag, attrs):
+                  if tag.lower() != "a":
+                      return
+                  href = dict(attrs).get("href")
+                  if not href:
+                      return
+                  filename = urllib.parse.unquote(
+                      urllib.parse.urlsplit(href).path.rsplit("/", 1)[-1]
+                  )
+                  if filename.endswith((".whl", ".tar.gz")):
+                      self.filenames.append(filename)
+
+          def simple_index_filenames(body, content_type):
+              text = body.decode("utf-8", "replace")
+              if content_type in {
+                  "application/json",
+                  "application/vnd.pypi.simple.v1+json",
+              }:
+                  index = json.loads(text)
+                  files = index.get("files") if isinstance(index, dict) else None
+                  if not isinstance(files, list):
+                      raise ValueError("Simple JSON response has no files list.")
+                  return [
+                      entry["filename"]
+                      for entry in files
+                      if isinstance(entry, dict)
+                      and isinstance(entry.get("filename"), str)
+                  ]
+              if content_type == "text/html":
+                  parser = SimpleHTMLParser()
+                  parser.feed(text)
+                  return parser.filenames
+              raise ValueError(
+                  f"Unsupported Simple index content type: {content_type or 'unknown'}."
+              )
 
           expected = [(path.name, package_name(path)) for path in package_paths]
           cli = os.environ["PULP_CLI"]
@@ -335,21 +377,14 @@ jobs:
                           request, timeout=min(request_timeout, remaining)
                       ) as response:
                           http_code = response.getcode()
-                          index = json.load(response)
-                      files = index.get("files") if isinstance(index, dict) else None
-                      if not isinstance(files, list):
-                          request_error = "Simple index response has no files list."
-                      else:
-                          returned_files = [
-                              entry["filename"]
-                              for entry in files
-                              if isinstance(entry, dict)
-                              and isinstance(entry.get("filename"), str)
-                          ]
+                          content_type = response.headers.get_content_type()
+                          returned_files = simple_index_filenames(
+                              response.read(), content_type
+                          )
                   except urllib.error.HTTPError as error:
                       http_code = error.code
                       request_error = f"HTTP {error.code}"
-                  except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+                  except (urllib.error.URLError, TimeoutError, ValueError) as error:
                       request_error = str(error)
                   finally:
                       active_index_request["url"] = None
