@@ -13,12 +13,6 @@ on:
         required: true
         type: string
 
-      destination_path:
-        description: "Préfixe de chemin relatif facultatif; le nom du fichier du package reste inchangé"
-        required: false
-        type: string
-        default: ""
-
     secrets:
       PULP_USERNAME:
         required: true
@@ -39,7 +33,6 @@ jobs:
           PULP_REPOSITORY: ${{ inputs.pulp_repository }}
           PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
           PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
-          DESTINATION_PATH: ${{ inputs.destination_path }}
         shell: bash
         run: |
           set -euo pipefail
@@ -63,11 +56,6 @@ jobs:
 
           if [[ -z "$PULP_USERNAME" || -z "$PULP_PASSWORD" ]]; then
             echo "::error::Pulp credentials are missing."
-            exit 1
-          fi
-
-          if [[ "$DESTINATION_PATH" == /* || "$DESTINATION_PATH" == *".."* ]]; then
-            echo "::error::destination_path must be a relative path without '..'."
             exit 1
           fi
 
@@ -120,7 +108,6 @@ jobs:
       - name: Publish Python packages and wait for Pulp tasks
         env:
           PULP_REPOSITORY: ${{ inputs.pulp_repository }}
-          DESTINATION_PATH: ${{ inputs.destination_path }}
           ARTIFACT_DIR: ${{ runner.temp }}/python-packages
           PACKAGE_LIST: ${{ runner.temp }}/python-package-files.list
         shell: bash
@@ -147,13 +134,9 @@ jobs:
           for file in "${packages[@]}"; do
             relative_path="$(basename "$file")"
 
-            if [[ -n "$DESTINATION_PATH" ]]; then
-              relative_path="${DESTINATION_PATH%/}/$relative_path"
-            fi
+            echo "Publishing Python package #$((count + 1))."
 
-            echo "Publishing Python package file: $(basename "$file")"
-
-            "$PULP_CLI" python content create \
+            "$PULP_CLI" --timeout 0 python content create \
               --repository "$PULP_REPOSITORY" \
               --file "$file" \
               --relative-path "$relative_path"
@@ -163,32 +146,184 @@ jobs:
 
           echo "Pulp completed publication for $count Python package file(s)."
 
-      - name: Verify Python content in Pulp
+      - name: Verify packages in the Pulp repository and Simple index
         env:
           PACKAGE_LIST: ${{ runner.temp }}/python-package-files.list
-          CONTENT_LIST: ${{ runner.temp }}/pulp-python-content.json
+          PULP_REPOSITORY: ${{ inputs.pulp_repository }}
+          PULP_CLI: /home/runner/.local/bin/pulp
+          SIMPLE_INDEX_URL: http://10.42.0.150:8080/pypi/python-packages/simple/
         shell: bash
         run: |
           set -euo pipefail
 
-          /home/runner/.local/bin/pulp python content list \
-            > "$CONTENT_LIST"
+          python3 - <<'PY'
+          import email
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+          import tarfile
+          import time
+          import urllib.error
+          import urllib.parse
+          import urllib.request
+          import zipfile
+          from pathlib import Path
 
-          if [[ ! -s "$CONTENT_LIST" ]]; then
-            echo "::error::Pulp returned no Python content after publication."
-            exit 1
-          fi
+          package_list = Path(os.environ["PACKAGE_LIST"])
+          package_paths = [
+              Path(path.decode())
+              for path in package_list.read_bytes().split(b"\0")
+              if path
+          ]
+          if not package_paths:
+              raise SystemExit("No Python package files were recorded for verification.")
 
-          while IFS= read -r -d '' file; do
-            package_file="$(basename "$file")"
+          def package_name(path):
+              if path.name.endswith(".whl"):
+                  with zipfile.ZipFile(path) as archive:
+                      metadata_paths = [
+                          name for name in archive.namelist()
+                          if name.endswith(".dist-info/METADATA")
+                      ]
+                      if not metadata_paths:
+                          raise ValueError(f"No wheel METADATA found in {path.name}.")
+                      metadata = archive.read(metadata_paths[0]).decode("utf-8", "replace")
+              else:
+                  with tarfile.open(path, "r:gz") as archive:
+                      metadata_members = [
+                          member for member in archive.getmembers()
+                          if Path(member.name).name == "PKG-INFO" and member.isfile()
+                      ]
+                      metadata_member = metadata_members[0] if metadata_members else None
+                      if metadata_member is None:
+                          raise ValueError(f"No PKG-INFO found in {path.name}.")
+                      stream = archive.extractfile(metadata_member)
+                      if stream is None:
+                          raise ValueError(f"Unable to read PKG-INFO in {path.name}.")
+                      metadata = stream.read().decode("utf-8", "replace")
 
-            if ! grep -Fq -- "$package_file" "$CONTENT_LIST"; then
-              echo "::error::Package file $package_file was not found in Pulp Python content."
-              exit 1
-            fi
-          done < "$PACKAGE_LIST"
+              name = email.message_from_string(metadata).get("Name")
+              if not name:
+                  raise ValueError(f"Package name metadata is missing in {path.name}.")
+              normalized = re.sub(r"[-_.]+", "-", name).lower()
+              return normalized
 
-          echo "All uploaded package files are present in Pulp Python content."
+          expected = [(path.name, package_name(path)) for path in package_paths]
+          cli = os.environ["PULP_CLI"]
+          repository = os.environ["PULP_REPOSITORY"]
+
+          found_in_repository = set()
+          limit = 100
+          offset = 0
+          while True:
+              command = [
+                  cli, "--format", "json", "python", "repository", "content", "list",
+                  "--repository", repository, "--limit", str(limit), "--offset", str(offset),
+              ]
+              result = subprocess.run(command, capture_output=True, text=True)
+              if result.returncode:
+                  if result.stderr:
+                      print(result.stderr, file=sys.stderr, end="")
+                  raise SystemExit(
+                      f"Pulp repository content listing failed with exit code {result.returncode}."
+                  )
+
+              try:
+                  page = json.loads(result.stdout)
+                  entries = page["results"] if isinstance(page, dict) else page
+              except (json.JSONDecodeError, KeyError, TypeError) as error:
+                  raise SystemExit(f"Could not parse Pulp repository content listing: {error}")
+              if not isinstance(entries, list):
+                  raise SystemExit("Pulp repository content listing has an unexpected format.")
+
+              for entry in entries:
+                  if isinstance(entry, dict) and isinstance(entry.get("filename"), str):
+                      found_in_repository.add(entry["filename"])
+
+              missing = {filename for filename, _ in expected} - found_in_repository
+              if not missing:
+                  break
+              if not entries:
+                  break
+
+              count = page.get("count") if isinstance(page, dict) else None
+              offset += len(entries)
+              has_next = (
+                  page.get("next") is not None
+                  if isinstance(page, dict)
+                  else len(entries) == limit
+              )
+              if has_next or (count is not None and offset < count):
+                  continue
+              if len(entries) == limit:
+                  continue
+              else:
+                  break
+
+          missing = sorted({filename for filename, _ in expected} - found_in_repository)
+          if missing:
+              raise SystemExit(
+                  "Expected package file(s) missing from Pulp repository "
+                  f"{repository}: {', '.join(repr(filename) for filename in missing)}"
+              )
+          print(f"All {len(expected)} expected package file(s) are in repository {repository}.")
+
+          index_base = os.environ["SIMPLE_INDEX_URL"].rstrip("/") + "/"
+          deadline = time.monotonic() + 660
+          while True:
+              missing_from_index = []
+              for filename, normalized_name in expected:
+                  url = urllib.parse.urljoin(
+                      index_base, urllib.parse.quote(normalized_name) + "/"
+                  )
+                  request = urllib.request.Request(
+                      url, headers={"Accept": "application/vnd.pypi.simple.v1+json"}
+                  )
+                  try:
+                      with urllib.request.urlopen(request, timeout=30) as response:
+                          index = json.load(response)
+                  except urllib.error.HTTPError as error:
+                      if error.code == 404:
+                          missing_from_index.append((filename, normalized_name))
+                          continue
+                      raise SystemExit(
+                          f"Could not read the Pulp Simple index for package "
+                          f"{normalized_name}: HTTP {error.code}"
+                      )
+                  except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as error:
+                      raise SystemExit(
+                          f"Could not read the Pulp Simple index for package "
+                          f"{normalized_name}: {error}"
+                      )
+
+                  files = index.get("files") if isinstance(index, dict) else None
+                  indexed_filenames = {
+                      entry.get("filename")
+                      for entry in files or []
+                      if isinstance(entry, dict) and isinstance(entry.get("filename"), str)
+                  }
+                  if filename not in indexed_filenames:
+                      missing_from_index.append((filename, normalized_name))
+
+              if not missing_from_index:
+                  break
+              if time.monotonic() >= deadline:
+                  missing = ", ".join(
+                      f"{filename!r} ({name!r})" for filename, name in missing_from_index
+                  )
+                  raise SystemExit(
+                      "Expected package file(s) are missing from the Pulp Simple index "
+                      f"after waiting for the cache to refresh: {missing}"
+                  )
+
+              print("Waiting for the Pulp Simple index to reflect the completed publication.")
+              time.sleep(10)
+
+          for filename, _ in expected:
+              print(f"Verified {filename!r} in the Pulp Simple index.")
+          PY
 
       - name: Remove Pulp credentials
         if: always()
