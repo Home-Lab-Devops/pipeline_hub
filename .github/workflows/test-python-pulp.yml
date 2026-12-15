@@ -46,8 +46,9 @@ jobs:
               return "Hello from Pulp!"
           EOF
 
-          python -m pip install --disable-pip-version-check build
-          python -m build --wheel --outdir "$RUNNER_TEMP/dist" "$package_dir"
+          python3 -m venv .venv
+          .venv/bin/pip install --disable-pip-version-check build
+          .venv/bin/python -m build --wheel --outdir "$RUNNER_TEMP/dist" "$package_dir"
 
           wheel="$(find "$RUNNER_TEMP/dist" -maxdepth 1 -type f -name 'homelab_pulp_test-0.1.0-*.whl' -print -quit)"
           if [[ -z "$wheel" || ! -f "$wheel" ]]; then
@@ -89,7 +90,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          python3 -m pip install \
+          python3 -m venv .venv
+          .venv/bin/pip install \
             --disable-pip-version-check \
             --no-cache-dir \
             --no-deps \
@@ -102,7 +104,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          python3 - <<'PY'
+          .venv/bin/python - <<'PY'
           import homelab_pulp_test
 
           assert homelab_pulp_test.hello() == "Hello from Pulp!"
