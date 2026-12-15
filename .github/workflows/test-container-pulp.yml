@@ -1,0 +1,47 @@
+name: Test Container Publication to Pulp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build test container
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: |
+          docker build \
+            -t homelab-pulp-test:0.1.0 \
+            -f Dockerfile.test .
+
+      - name: Export Docker image
+        run: |
+          docker save \
+            homelab-pulp-test:0.1.0 \
+            -o homelab-pulp-test.tar
+
+      - name: Upload Docker image artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: container-image
+          path: homelab-pulp-test.tar
+          retention-days: 1
+
+  publish:
+    name: Publish test image
+    needs: build
+    uses: ./.github/workflows/publish-container-to-pulp.yml
+    with:
+      artifact_name: container-image
+      image_name: test/homelab-pulp-test
+      image_tag: "0.1.0"
+    secrets:
+      PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
+      PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
