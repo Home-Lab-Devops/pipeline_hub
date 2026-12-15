@@ -1,0 +1,86 @@
+name: Publish Container to Pulp
+
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        description: "Name of the Docker image artifact"
+        required: true
+        type: string
+      image_name:
+        description: "Container image name, including namespace"
+        required: true
+        type: string
+      image_tag:
+        description: "Container image tag"
+        required: false
+        type: string
+        default: "latest"
+    secrets:
+      PULP_USERNAME:
+        required: true
+      PULP_PASSWORD:
+        required: true
+
+jobs:
+  publish:
+    name: Publish image to Pulp Container
+    runs-on:
+      group: homelab
+
+    env:
+      PULP_REGISTRY: 10.42.0.150:8080
+      IMAGE_NAME: ${{ inputs.image_name }}
+      IMAGE_TAG: ${{ inputs.image_tag }}
+
+    steps:
+      - name: Download image artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ./image
+
+      - name: Load Docker image
+        run: |
+          set -euo pipefail
+          ARCHIVE=$(find ./image -maxdepth 1 -type f -name '*.tar' | head -n 1)
+
+          if [ -z "$ARCHIVE" ]; then
+            echo "No Docker image archive found"
+            exit 1
+          fi
+
+          docker load -i "$ARCHIVE"
+
+      - name: Login to Pulp Container
+        run: |
+          echo "${{ secrets.PULP_PASSWORD }}" | docker login "$PULP_REGISTRY" \
+            --username "${{ secrets.PULP_USERNAME }}" \
+            --password-stdin
+
+      - name: Tag and push image
+        run: |
+          set -euo pipefail
+
+          SOURCE_IMAGE="${IMAGE_NAME}:${IMAGE_TAG}"
+          TARGET_IMAGE="${PULP_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+
+          docker image inspect "$SOURCE_IMAGE" >/dev/null
+
+          docker tag "$SOURCE_IMAGE" "$TARGET_IMAGE"
+          docker push "$TARGET_IMAGE"
+
+      - name: Verify published image with docker pull
+        run: |
+          set -euo pipefail
+
+          TARGET_IMAGE="${PULP_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
+
+          docker image rm "$TARGET_IMAGE" || true
+          docker pull "$TARGET_IMAGE"
+
+          docker image inspect "$TARGET_IMAGE"
+
+      - name: Logout from Pulp
+        if: always()
+        run: docker logout "$PULP_REGISTRY" || true
