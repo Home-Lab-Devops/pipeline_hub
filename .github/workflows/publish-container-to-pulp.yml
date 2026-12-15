@@ -7,12 +7,16 @@ on:
         description: "Name of the Docker image artifact"
         required: true
         type: string
+      source_image:
+        description: "Local Docker image name, including tag"
+        required: true
+        type: string
       image_name:
-        description: "Container image name, including namespace"
+        description: "Destination image name in Pulp, including namespace"
         required: true
         type: string
       image_tag:
-        description: "Container image tag"
+        description: "Destination image tag"
         required: false
         type: string
         default: "latest"
@@ -30,6 +34,7 @@ jobs:
 
     env:
       PULP_REGISTRY: 10.42.0.150:8080
+      SOURCE_IMAGE: ${{ inputs.source_image }}
       IMAGE_NAME: ${{ inputs.image_name }}
       IMAGE_TAG: ${{ inputs.image_tag }}
 
@@ -43,6 +48,7 @@ jobs:
       - name: Load Docker image
         run: |
           set -euo pipefail
+
           ARCHIVE=$(find ./image -maxdepth 1 -type f -name '*.tar' | head -n 1)
 
           if [ -z "$ARCHIVE" ]; then
@@ -54,6 +60,8 @@ jobs:
 
       - name: Login to Pulp Container
         run: |
+          set -euo pipefail
+
           echo "${{ secrets.PULP_PASSWORD }}" | docker login "$PULP_REGISTRY" \
             --username "${{ secrets.PULP_USERNAME }}" \
             --password-stdin
@@ -62,7 +70,6 @@ jobs:
         run: |
           set -euo pipefail
 
-          SOURCE_IMAGE="${IMAGE_NAME}:${IMAGE_TAG}"
           TARGET_IMAGE="${PULP_REGISTRY}/${IMAGE_NAME}:${IMAGE_TAG}"
 
           docker image inspect "$SOURCE_IMAGE" >/dev/null
