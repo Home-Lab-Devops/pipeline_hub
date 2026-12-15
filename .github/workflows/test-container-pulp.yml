@@ -40,6 +40,7 @@ jobs:
     uses: ./.github/workflows/publish-container-to-pulp.yml
     with:
       artifact_name: container-image
+      source_image: homelab-pulp-test:0.1.0
       image_name: test/homelab-pulp-test
       image_tag: "0.1.0"
     secrets:
