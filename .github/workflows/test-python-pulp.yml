@@ -1,0 +1,110 @@
+name: Test Python package publication to Pulp
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Python test package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Create and build test package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          package_dir="$RUNNER_TEMP/homelab-pulp-test"
+          mkdir -p "$package_dir/src/homelab_pulp_test"
+
+          cat > "$package_dir/pyproject.toml" <<'EOF'
+          [build-system]
+          requires = ["setuptools>=61"]
+          build-backend = "setuptools.build_meta"
+
+          [project]
+          name = "homelab-pulp-test"
+          version = "0.1.0"
+          requires-python = ">=3.8"
+
+          [tool.setuptools]
+          package-dir = {"" = "src"}
+
+          [tool.setuptools.packages.find]
+          where = ["src"]
+          EOF
+
+          cat > "$package_dir/src/homelab_pulp_test/__init__.py" <<'EOF'
+          def hello():
+              return "Hello from Pulp!"
+          EOF
+
+          python -m pip install --disable-pip-version-check build
+          python -m build --wheel --outdir "$RUNNER_TEMP/dist" "$package_dir"
+
+          wheel="$(find "$RUNNER_TEMP/dist" -maxdepth 1 -type f -name 'homelab_pulp_test-0.1.0-*.whl' -print -quit)"
+          if [[ -z "$wheel" || ! -f "$wheel" ]]; then
+            echo "::error::The homelab-pulp-test 0.1.0 wheel was not created."
+            exit 1
+          fi
+          echo "Built wheel: $(basename "$wheel")"
+
+      - name: Upload Python package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-package-test
+          path: ${{ runner.temp }}/dist/*.whl
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish test package to Pulp
+    needs: build
+    uses: ./.github/workflows/reusable/publish-python-to-pulp.yml
+    with:
+      artifact_name: python-package-test
+      pulp_repository: python-packages
+    secrets:
+      PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
+      PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
+
+  verify:
+    name: Install test package from Pulp
+    needs: publish
+    runs-on:
+      group: homelab
+    steps:
+      - name: Install package from the Pulp Simple index
+        env:
+          PIP_CONFIG_FILE: /dev/null
+          PIP_EXTRA_INDEX_URL: ""
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 -m pip install \
+            --disable-pip-version-check \
+            --no-cache-dir \
+            --no-deps \
+            --index-url "http://10.42.0.150:8080/pypi/python-packages/simple/" \
+            --trusted-host 10.42.0.150 \
+            "homelab-pulp-test==0.1.0"
+
+      - name: Verify installed package
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 - <<'PY'
+          import homelab_pulp_test
+
+          assert homelab_pulp_test.hello() == "Hello from Pulp!"
+          print("Success: homelab-pulp-test was installed from Pulp and hello() returned the expected value.")
+          PY
