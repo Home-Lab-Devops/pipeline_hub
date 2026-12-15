@@ -1,0 +1,6 @@
+FROM alpine:3.22
+
+LABEL org.opencontainers.image.title="Homelab Pulp Test"
+LABEL org.opencontainers.image.version="0.1.0"
+
+CMD ["sh", "-c", "echo 'Hello from Homelab Pulp Container!'"]
