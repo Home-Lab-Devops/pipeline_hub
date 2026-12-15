@@ -1,0 +1,198 @@
+name: Publish Python packages to Pulp
+
+on:
+  workflow_call:
+    inputs:
+      artifact_name:
+        description: "Nom de l'artefact GitHub Actions contenant les packages Python"
+        required: true
+        type: string
+
+      pulp_repository:
+        description: "Nom du dépôt Python Pulp existant"
+        required: true
+        type: string
+
+      destination_path:
+        description: "Préfixe de chemin relatif facultatif; le nom du fichier du package reste inchangé"
+        required: false
+        type: string
+        default: ""
+
+    secrets:
+      PULP_USERNAME:
+        required: true
+
+      PULP_PASSWORD:
+        required: true
+
+jobs:
+  publish:
+    name: Publish Python packages to Pulp
+    runs-on:
+      group: homelab
+
+    steps:
+      - name: Check Pulp CLI and inputs
+        env:
+          ARTIFACT_NAME: ${{ inputs.artifact_name }}
+          PULP_REPOSITORY: ${{ inputs.pulp_repository }}
+          PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
+          PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
+          DESTINATION_PATH: ${{ inputs.destination_path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PULP_CLI="/home/runner/.local/bin/pulp"
+
+          if [[ ! -x "$PULP_CLI" ]]; then
+            echo "::error::Pulp CLI not found or not executable at $PULP_CLI."
+            exit 1
+          fi
+
+          if [[ -z "$ARTIFACT_NAME" ]]; then
+            echo "::error::The artifact_name input is empty."
+            exit 1
+          fi
+
+          if [[ -z "$PULP_REPOSITORY" ]]; then
+            echo "::error::The Pulp repository input is empty."
+            exit 1
+          fi
+
+          if [[ -z "$PULP_USERNAME" || -z "$PULP_PASSWORD" ]]; then
+            echo "::error::Pulp credentials are missing."
+            exit 1
+          fi
+
+          if [[ "$DESTINATION_PATH" == /* || "$DESTINATION_PATH" == *".."* ]]; then
+            echo "::error::destination_path must be a relative path without '..'."
+            exit 1
+          fi
+
+          "$PULP_CLI" --version
+
+      - name: Configure Pulp CLI
+        env:
+          PULP_URL: http://10.42.0.150:8080
+          PULP_USERNAME: ${{ secrets.PULP_USERNAME }}
+          PULP_PASSWORD: ${{ secrets.PULP_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ -z "$PULP_URL" || -z "$PULP_USERNAME" || -z "$PULP_PASSWORD" ]]; then
+            echo "::error::Pulp URL or credentials are missing."
+            exit 1
+          fi
+
+          mkdir -p "$HOME/.config/pulp"
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          config = Path.home() / ".config/pulp/cli.toml"
+          content = (
+              "[cli]\n"
+              f"base_url = {json.dumps(os.environ['PULP_URL'])}\n"
+              "verify_ssl = false\n"
+              'format = "json"\n'
+              f"username = {json.dumps(os.environ['PULP_USERNAME'])}\n"
+              f"password = {json.dumps(os.environ['PULP_PASSWORD'])}\n"
+          )
+          descriptor = os.open(config, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+          with os.fdopen(descriptor, "w") as stream:
+              stream.write(content)
+          config.chmod(0o600)
+          PY
+
+          /home/runner/.local/bin/pulp config validate
+
+      - name: Download Python package artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ inputs.artifact_name }}
+          path: ${{ runner.temp }}/python-packages
+
+      - name: Publish Python packages and wait for Pulp tasks
+        env:
+          PULP_REPOSITORY: ${{ inputs.pulp_repository }}
+          DESTINATION_PATH: ${{ inputs.destination_path }}
+          ARTIFACT_DIR: ${{ runner.temp }}/python-packages
+          PACKAGE_LIST: ${{ runner.temp }}/python-package-files.list
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PULP_CLI="/home/runner/.local/bin/pulp"
+
+          if [[ ! -d "$ARTIFACT_DIR" ]]; then
+            echo "::error::Downloaded artifact directory not found."
+            exit 1
+          fi
+
+          find "$ARTIFACT_DIR" -type f \( -name '*.whl' -o -name '*.tar.gz' \) -print0 > "$PACKAGE_LIST"
+          mapfile -d '' -t packages < "$PACKAGE_LIST"
+
+          if [[ "${#packages[@]}" -eq 0 ]]; then
+            echo "::error::No Python packages (.whl or .tar.gz) were found in the artifact."
+            exit 1
+          fi
+
+          count=0
+
+          for file in "${packages[@]}"; do
+            relative_path="$(basename "$file")"
+
+            if [[ -n "$DESTINATION_PATH" ]]; then
+              relative_path="${DESTINATION_PATH%/}/$relative_path"
+            fi
+
+            echo "Publishing Python package file: $(basename "$file")"
+
+            "$PULP_CLI" python content create \
+              --repository "$PULP_REPOSITORY" \
+              --file "$file" \
+              --relative-path "$relative_path"
+
+            count=$((count + 1))
+          done
+
+          echo "Pulp completed publication for $count Python package file(s)."
+
+      - name: Verify Python content in Pulp
+        env:
+          PACKAGE_LIST: ${{ runner.temp }}/python-package-files.list
+          CONTENT_LIST: ${{ runner.temp }}/pulp-python-content.json
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          /home/runner/.local/bin/pulp python content list \
+            > "$CONTENT_LIST"
+
+          if [[ ! -s "$CONTENT_LIST" ]]; then
+            echo "::error::Pulp returned no Python content after publication."
+            exit 1
+          fi
+
+          while IFS= read -r -d '' file; do
+            package_file="$(basename "$file")"
+
+            if ! grep -Fq -- "$package_file" "$CONTENT_LIST"; then
+              echo "::error::Package file $package_file was not found in Pulp Python content."
+              exit 1
+            fi
+          done < "$PACKAGE_LIST"
+
+          echo "All uploaded package files are present in Pulp Python content."
+
+      - name: Remove Pulp credentials
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -f "$HOME/.config/pulp/cli.toml"
