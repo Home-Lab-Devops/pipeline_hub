@@ -148,7 +148,7 @@ jobs:
 
       - name: Verify packages in the Pulp repository and Simple index
         env:
-          PACKAGE_LIST: ${{ runner.temp }}/python-package-files.list
+          ARTIFACT_DIR: ${{ runner.temp }}/python-packages
           PULP_REPOSITORY: ${{ inputs.pulp_repository }}
           PULP_CLI: /home/runner/.local/bin/pulp
           SIMPLE_INDEX_URL: http://10.42.0.150:8080/pypi/python-packages/simple/
@@ -171,14 +171,24 @@ jobs:
           import zipfile
           from pathlib import Path
 
-          package_list = Path(os.environ["PACKAGE_LIST"])
-          package_paths = [
-              Path(path.decode())
-              for path in package_list.read_bytes().split(b"\0")
-              if path
-          ]
+          artifact_dir = Path(os.environ["ARTIFACT_DIR"])
+          package_paths = sorted(
+              path
+              for pattern in ("*.whl", "*.tar.gz")
+              for path in artifact_dir.rglob(pattern)
+              if path.is_file()
+          )
           if not package_paths:
-              raise SystemExit("No Python package files were recorded for verification.")
+              print(f"Artifact directory used for verification: {artifact_dir}", file=sys.stderr)
+              if artifact_dir.is_dir():
+                  print("Artifact directory contents:", file=sys.stderr)
+                  for path in sorted(artifact_dir.rglob("*")):
+                      relative_path = path.relative_to(artifact_dir)
+                      kind = "directory" if path.is_dir() else "file"
+                      print(f"  {kind}: {relative_path}", file=sys.stderr)
+              else:
+                  print("Artifact directory does not exist.", file=sys.stderr)
+              raise SystemExit("No Python packages (.whl or .tar.gz) were found for verification.")
 
           def package_name(path):
               if path.name.endswith(".whl"):
