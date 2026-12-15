@@ -43,7 +43,7 @@ jobs:
 
     needs: build
 
-    uses: ./.github/workflows/publish-to-pulp.yml
+    uses: ./.github/workflows/reusable/publish-file-to-pulp.yml
 
     with:
       artifact_name: application-build
