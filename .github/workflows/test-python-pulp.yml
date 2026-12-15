@@ -67,7 +67,7 @@ jobs:
   publish:
     name: Publish test package to Pulp
     needs: build
-    uses: ./.github/workflows/reusable/publish-python-to-pulp.yml
+    uses: ./.github/workflows/publish-python-to-pulp.yml
     with:
       artifact_name: python-package-test
       pulp_repository: python-packages
