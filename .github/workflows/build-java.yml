@@ -43,14 +43,14 @@ jobs:
 
     needs: build
 
-    uses: ./.github/workflows/reusable/publish-file-to-pulp.yml
+    uses: ./.github/workflows/publish-file-to-pulp.yml
 
     with:
       artifact_name: application-build
 
       destination_path: applications/${{ github.event.repository.name }}
 
-      pulp_url: http://10.42.0.150:8080
+      pulp_url: https://pulp-ui.home.arpa #http://10.42.0.150:8080
 
       pulp_repository: homelab-builds
 
