@@ -33,7 +33,7 @@ jobs:
       group: homelab
 
     env:
-      PULP_REGISTRY: 10.42.0.150:8080
+      PULP_REGISTRY: pulp-ui.home.arpa #10.42.0.150:8080
       SOURCE_IMAGE: ${{ inputs.source_image }}
       IMAGE_NAME: ${{ inputs.image_name }}
       IMAGE_TAG: ${{ inputs.image_tag }}
